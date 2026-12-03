@@ -727,29 +727,35 @@ async function login(name){
   const lp=localProfiles(),known=lp.find(p=>p.key===key);
   me={key,name:known?known.name:name};ls.set("bus-current",me);
   if(!known){lp.push(me);ls.set("bus-profiles",lp)}
-  P=ls.get("bus-p-"+key)||blankP();dbOK=false;S=null;pend=0;lastAct=0;location.hash="#start";route();syncFromDb();
+  P=ls.get("bus-p-"+key)||blankP();dbOK=false;S=null;pend=0;lastAct=0;loginPending=true;location.hash="#start";route();syncFromDb();
 }
-function logout(){clearTimeout(saveTimer);if(me&&P.updated)ls.set("bus-p-"+me.key,P);pend=0;lastAct=0;me=null;P=blankP();S=null;ls.set("bus-current",null);if(location.hash==="#start")route();else location.hash="#start"}
+function logout(){clearTimeout(saveTimer);loginPending=false;if(me&&P.updated)ls.set("bus-p-"+me.key,P);pend=0;lastAct=0;me=null;P=blankP();S=null;ls.set("bus-current",null);if(location.hash==="#start")route();else location.hash="#start"}
+/* Letzter Login: P.login = Zeitpunkt des letzten Logins (geräteübergreifend). Beim Öffnen wird der alte Wert als prevLogin angezeigt
+   und erst nach dem Abgleich mit der Datenbank durch „jetzt“ ersetzt. */
+let loginPending=false,prevLogin=0;
+function markLogin(){if(!loginPending||!me)return;loginPending=false;prevLogin=num(P.login);P.login=Date.now();save();renderWho()}
+function fmtLogin(ts){if(!ts)return "erster Login";const d=new Date(ts),t=d.toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"}),k=dayKey(ts);
+  return k===dayKey(Date.now())?"heute, "+t:k===dayKey(Date.now()-DAY)?"gestern, "+t:d.toLocaleDateString("de-DE",{weekday:"short",day:"numeric",month:"numeric",year:d.getFullYear()===new Date().getFullYear()?undefined:"2-digit"})+", "+t}
 async function syncFromDb(){
-  const d=await dbReady;if(!d||!me)return;const k=me.key;
+  const d=await dbReady;if(!d||!me){markLogin();return}const k=me.key;
   try{const snap=await d.doc("profiles/"+k).get();if(!me||me.key!==k)return;
     if(snap.exists&&snap.data().deleted){if(num(snap.data().updated)<P.updated)pushDb()}
     else if(snap.exists){const r=snap.data();
       if(typeof r.name==="string"&&r.name.trim()){me.name=r.name.slice(0,40);ls.set("bus-current",me)}
-      if(num(r.updated)>P.updated){P={v:1,items:JSON.parse(JSON.stringify(r.items||{})),tests:JSON.parse(JSON.stringify(r.tests||[])),time:mergeTime(r.time,P.time),gpt:typeof r.gpt==="string"&&r.gpt?r.gpt:P.gpt,updated:num(r.updated)};ls.set("bus-p-"+k,P);if(!(S&&!S.done))route()}
+      if(num(r.updated)>P.updated){P={v:1,items:JSON.parse(JSON.stringify(r.items||{})),tests:JSON.parse(JSON.stringify(r.tests||[])),time:mergeTime(r.time,P.time),gpt:typeof r.gpt==="string"&&r.gpt?r.gpt:P.gpt,login:Math.max(num(r.login),num(P.login)),updated:num(r.updated)};ls.set("bus-p-"+k,P);if(!(S&&!S.done))route()}
       else if(P.updated>num(r.updated)){P.time=mergeTime(P.time,r.time);pushDb()}}
     else pushDb();
     dbOK=true;
-  }catch(e){}renderWho();foot()}
+  }catch(e){}markLogin();renderWho();foot()}
 async function pushDb(){
   if(!db||!me||dbWritable===false)return;if(writing){dirty=true;return}writing=true;
-  try{await db.doc("profiles/"+me.key).set({name:me.name,items:P.items,tests:P.tests,time:P.time||{total:0,days:{}},gpt:P.gpt||"",updated:P.updated});dbWritable=true}
+  try{await db.doc("profiles/"+me.key).set({name:me.name,items:P.items,tests:P.tests,time:P.time||{total:0,days:{}},gpt:P.gpt||"",login:num(P.login),updated:P.updated});dbWritable=true}
   catch(e){if(e&&e.code==="invalid_argument"&&dbWritable!==true)dbWritable=false}
   writing=false;foot();if(dirty){dirty=false;pushDb()}}
 function save(){if(!me)return;P.updated=Date.now();ls.set("bus-p-"+me.key,P);clearTimeout(saveTimer);saveTimer=setTimeout(pushDb,1500)}
 function foot(){const src=` Inhalte: deine BuS-Unterlagen aus dem 1. bis 3. Lehrjahr (${TOPICS.length} Themen in ${CH.length} Themengebieten).`;
   $("#foot").textContent=(!me?"":db&&dbOK&&dbWritable!==false?`Fortschritt von ${me.name} wird online gespeichert und ist auf jedem Gerät abrufbar.`:`Fortschritt von ${me.name} wird in diesem Browser gespeichert.`)+src}
-function renderWho(){$("#who").innerHTML=me?`<span class=tmr title="Gezählt wird nur aktive Lernzeit"><i class=dot id=tdot></i><span id=tmr></span></span><span>Angemeldet als <b>${esc(me.name)}</b></span><button class=wbtn data-act=logout>Konto wechseln</button>`:"";if(me)drawTimer()}
+function renderWho(){$("#who").innerHTML=me?`<span class=tmr title="Gezählt wird nur aktive Lernzeit"><i class=dot id=tdot></i><span id=tmr></span></span><span title="Letzter Login vor diesem">Zuletzt eingeloggt: <b>${esc(loginPending?"…":fmtLogin(prevLogin))}</b></span><span>Angemeldet als <b>${esc(me.name)}</b></span><button class=wbtn data-act=logout>Konto wechseln</button>`:"";if(me)drawTimer()}
 function vLogin(){
   setNav("");
   view(`<div class=q style="max-width:600px"><div class=panel><h2>Wer lernt?</h2><p>Gib deinen Namen ein. Unter diesem Namen werden deine Fortschritte, Wiederholungen und Testergebnisse gespeichert. Ein Passwort brauchst du nicht.</p>
@@ -770,7 +776,7 @@ function mergeTime(a,b){const out={total:Math.max(num(a&&a.total),num(b&&b.total
 async function mergeLocal(){for(const p of localProfiles()){
   if(me&&p.key===me.key)continue;const l=ls.get("bus-p-"+p.key);if(!l||!l.updated)continue;const r=classDocs.get(p.key);
   if(r&&num(r.updated)>=l.updated)continue;
-  try{await db.doc("profiles/"+p.key).set({name:p.name,items:l.items||{},tests:l.tests||[],time:mergeTime(l.time,r&&!r.deleted?r.time:null),gpt:l.gpt||"",updated:l.updated})}catch(e){}}}
+  try{await db.doc("profiles/"+p.key).set({name:p.name,items:l.items||{},tests:l.tests||[],time:mergeTime(l.time,r&&!r.deleted?r.time:null),gpt:l.gpt||"",login:num(l.login),updated:l.updated})}catch(e){}}}
 /* Ein Konto, das woanders gelöscht wurde, verschwindet auch hier – außer hier wurde seitdem weitergelernt. */
 function dropDeletedLocal(){if(!classDocs)return;let ch=false;
   const lp=localProfiles().filter(p=>{const r=classDocs.get(p.key);if(!r||!r.deleted)return true;
@@ -788,7 +794,7 @@ function pstats(d){const t=d&&d.time&&typeof d.time==="object"?d.time:{},days=t.
   let week=0;for(let i=0;i<7;i++)week+=num(days[dayKey(Date.now()-i*DAY)]);
   const its=d&&d.items&&typeof d.items==="object"?d.items:{},nowIt=ITEMS.filter(isNow);let s=0;nowIt.forEach(i=>{const r=its[i.id];if(r&&typeof r==="object")s+=Math.min(num(r.b),4)/4});
   const tests=Array.isArray(d&&d.tests)?d.tests:[],lt=tests[0];
-  return {today:num(days[dayKey(Date.now())]),week,total:num(t.total),m:Math.round(100*s/nowIt.length),last:lt&&num(lt.tot)?Math.round(100*num(lt.ok)/num(lt.tot)):null,n:tests.length}}
+  return {today:num(days[dayKey(Date.now())]),week,total:num(t.total),m:Math.round(100*s/nowIt.length),last:lt&&num(lt.tot)?Math.round(100*num(lt.ok)/num(lt.tot)):null,n:tests.length,login:num(d&&d.login)}}
 function msgBox(){return delMsg&&Date.now()<delMsgT?`<div class="fb info" style="margin-bottom:14px">${esc(delMsg)}</div>`:""}
 function confirmBox(){return delAsk?`<div class="fb bad" style="margin-bottom:16px"><b>Konto „${esc(delAsk.name)}“ wirklich löschen?</b> Alle Fortschritte, Testergebnisse und Lernzeiten dieses Kontos gehen verloren, für alle Geräte. Das lässt sich nicht rückgängig machen.<div class=row style="margin-top:10px"><button class=btn data-act=delyes>Ja, endgültig löschen</button><button class="btn alt" data-act=delno>Abbrechen</button></div></div>`:""}
 function drawProfiles(){const box=$("#plist");if(!box)return;const list=allProfiles();
@@ -805,8 +811,8 @@ function vKlasse(){
   const list=allProfiles();
   const note=!db?"Die gemeinsame Liste ist hier nicht erreichbar. Du siehst nur die Konten dieses Browsers.":canWrite===false?"Du siehst alle Konten. Dein eigener Fortschritt wird aber nur in deinem Browser gespeichert und erscheint hier für die anderen erst, wenn dich die Besitzerin oder der Besitzer der Seite als Bearbeiter einlädt.":"Alle Konten sind zusammengeführt und für jeden sichtbar, der die Seite öffnet.";
   view(`<h2>Klasse</h2><p class=muted style="margin-top:-6px">${esc(note)}</p>${msgBox()}${confirmBox()}
-  ${list.length?`<div class=scroll><table class="stack klasse"><thead><tr><th>Name</th><th>Heute</th><th>7 Tage</th><th>Gesamt</th><th>Aktuelle Themen sicher</th><th>Letzter Test</th><th></th></tr></thead><tbody>${list.map(p=>{const s=pstats(p.data);return `<tr><td data-l="Name"><b>${esc(p.name)}</b>${me&&me.key===p.key?` <span class=tag>du</span>`:""}${!p.online?` <span class="muted small">nur dieser Browser</span>`:""}</td><td data-l="Heute">${fmtDur(s.today)}</td><td data-l="7 Tage">${fmtDur(s.week)}</td><td data-l="Gesamt">${fmtDur(s.total)}</td><td data-l="Aktuelle Themen sicher"><span class=mbar><i style="width:${Math.max(s.m,2)}%"></i></span> ${s.m} %</td><td data-l="Letzter Test">${s.last===null?"–":s.last+" %"}</td><td data-l=""><button class=xbtn data-act=delprofile data-key="${esc(p.key)}" data-name="${esc(p.name)}">Löschen</button></td></tr>`}).join("")}</tbody></table></div>`:`<p class=muted>Noch keine Konten.</p>`}${backupPanel()}`)}
-{const c=ls.get("bus-current");if(c&&c.key){me=c;P=ls.get("bus-p-"+c.key)||blankP();syncFromDb()}}
+  ${list.length?`<div class=scroll><table class="stack klasse"><thead><tr><th>Name</th><th>Heute</th><th>7 Tage</th><th>Gesamt</th><th>Aktuelle Themen sicher</th><th>Letzter Test</th><th>Zuletzt eingeloggt</th><th></th></tr></thead><tbody>${list.map(p=>{const s=pstats(p.data);return `<tr><td data-l="Name"><b>${esc(p.name)}</b>${me&&me.key===p.key?` <span class=tag>du</span>`:""}${!p.online?` <span class="muted small">nur dieser Browser</span>`:""}</td><td data-l="Heute">${fmtDur(s.today)}</td><td data-l="7 Tage">${fmtDur(s.week)}</td><td data-l="Gesamt">${fmtDur(s.total)}</td><td data-l="Aktuelle Themen sicher"><span class=mbar><i style="width:${Math.max(s.m,2)}%"></i></span> ${s.m} %</td><td data-l="Letzter Test">${s.last===null?"–":s.last+" %"}</td><td data-l="Zuletzt eingeloggt">${s.login?esc(fmtLogin(s.login)):"–"}</td><td data-l=""><button class=xbtn data-act=delprofile data-key="${esc(p.key)}" data-name="${esc(p.name)}">Löschen</button></td></tr>`}).join("")}</tbody></table></div>`:`<p class=muted>Noch keine Konten.</p>`}${backupPanel()}`)}
+{const c=ls.get("bus-current");if(c&&c.key){me=c;P=ls.get("bus-p-"+c.key)||blankP();loginPending=true;syncFromDb()}}
 foot();
 
 const rec=id=>P.items[id];
@@ -1051,8 +1057,8 @@ async function checkOpen(it,mine,box){
 
 /* ---------- Sicherung: Export ---------- */
 function exportAll(){const out=[];
-  localProfiles().forEach(p=>{const l=me&&me.key===p.key?P:ls.get("bus-p-"+p.key);if(l)out.push({key:p.key,name:p.name,items:l.items||{},tests:l.tests||[],time:l.time||{total:0,days:{}},gpt:l.gpt||"",updated:num(l.updated)})});
-  if(classDocs)classDocs.forEach((d,k)=>{if(d&&!d.deleted)out.push({key:k,name:d.name||k,items:d.items||{},tests:d.tests||[],time:d.time||{total:0,days:{}},gpt:d.gpt||"",updated:num(d.updated)})});
+  localProfiles().forEach(p=>{const l=me&&me.key===p.key?P:ls.get("bus-p-"+p.key);if(l)out.push({key:p.key,name:p.name,items:l.items||{},tests:l.tests||[],time:l.time||{total:0,days:{}},gpt:l.gpt||"",login:num(l.login),updated:num(l.updated)})});
+  if(classDocs)classDocs.forEach((d,k)=>{if(d&&!d.deleted)out.push({key:k,name:d.name||k,items:d.items||{},tests:d.tests||[],time:d.time||{total:0,days:{}},gpt:d.gpt||"",login:num(d.login),updated:num(d.updated)})});
   return {format:"bus-trainer",v:1,exported:Date.now(),profiles:out}}
 function showExport(){const data=exportAll(),txt=JSON.stringify(data),n=new Set(data.profiles.map(p=>p.key)).size;
   document.getElementById("expov")?.remove();const ov=document.createElement("div");ov.id="expov";
